@@ -8,7 +8,9 @@
 #     https://download.gtfs.de/germany/free/latest.zip "DELFI e.V. via gtfs.de, CC BY 4.0"
 #
 # Requires go and osmium-tool. Intermediate files are removed on exit;
-# <out-dir> gets places.db and data-version (the extract date).
+# <out-dir> gets places.db and data-version (the extract date). With
+# OSM_CACHE set to a directory, the extract is kept there and reused instead
+# of downloaded again (CI caches it for a week).
 set -euo pipefail
 
 if [[ $# -ne 2 && $# -ne 4 ]]; then
@@ -42,10 +44,21 @@ download() {
     -o "$1" "$2"
 }
 
-echo "==> downloading $region_path"
-download "$work/region.osm.pbf" "https://download.geofabrik.de/${region_path}-latest.osm.pbf"
+pbf=$work/region.osm.pbf
+if [[ -n ${OSM_CACHE:-} ]]; then
+  mkdir -p "$OSM_CACHE"
+  pbf=$OSM_CACHE/${region_path//\//_}.osm.pbf
+fi
+if [[ -s $pbf ]]; then
+  echo "==> using cached $pbf"
+else
+  echo "==> downloading $region_path"
+  # Into a temporary file, so an aborted download is not cached.
+  download "$work/download.osm.pbf" "https://download.geofabrik.de/${region_path}-latest.osm.pbf"
+  mv "$work/download.osm.pbf" "$pbf"
+fi
 
-timestamp=$(osmium fileinfo -g header.option.osmosis_replication_timestamp "$work/region.osm.pbf")
+timestamp=$(osmium fileinfo -g header.option.osmosis_replication_timestamp "$pbf")
 data_version=${timestamp%%T*}
 if [[ ! $data_version =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
   echo "could not read the extract date (got '$timestamp')" >&2
@@ -55,15 +68,15 @@ fi
 echo "==> filtering tags"
 "$work/opl" filter-expressions > "$work/filters.txt"
 osmium tags-filter --expressions="$work/filters.txt" \
-  -o "$work/filtered.osm.pbf" "$work/region.osm.pbf"
+  -o "$work/filtered.osm.pbf" "$pbf"
 
 echo "==> extracting public transport routes"
 # Only the relations themselves: the importer needs the ids of their
 # members, not the members.
 "$work/opl" filter-expressions --routes > "$work/route-filters.txt"
 osmium tags-filter --omit-referenced --expressions="$work/route-filters.txt" \
-  -o "$work/routes.osm.gz" "$work/region.osm.pbf"
-rm "$work/region.osm.pbf"
+  -o "$work/routes.osm.gz" "$pbf"
+rm -f "$work/region.osm.pbf"
 
 echo "==> exporting geometries"
 # Points and areas only: closed ways would otherwise also be exported as

@@ -39,8 +39,16 @@ jobs:
           go-version-file: go.mod
       - name: Install osmium-tool
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends osmium-tool
+      # Downloads the extract once a week instead of on every push: Geofabrik
+      # sometimes refuses connections from shared runner IPs.
+      - name: Week
+        run: echo "WEEK=$(date -u +%G-%V)" >> "$GITHUB_ENV"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: osm-cache
+          key: osm-bremen-${{ env.WEEK }}
       - name: Build Bremen data
-        run: scripts/build-data.sh europe/germany/bremen out
+        run: OSM_CACHE=osm-cache scripts/build-data.sh europe/germany/bremen out
       - name: Smoke test
         run: |
           go build -o opl ./cmd/opl
