@@ -112,6 +112,8 @@ func TestParseRejectsInvalid(t *testing.T) {
 		"departures mode":   "categories:" + valid + "    departures: {modes: [rocket], withinMeters: 50}\n",
 		"departures radius": "categories:" + valid + "    departures: {modes: [bus]}\n",
 		"departures empty":  "categories:" + valid + "    departures: {modes: [], withinMeters: 50}\n",
+		"negative area":     "categories:" + valid + "    minAreaSquareMeters: -1\n",
+		"service no times":  "categories:" + valid + "    requireService: true\n",
 	}
 	for name, input := range tests {
 		if _, err := Parse([]byte(input)); err == nil {

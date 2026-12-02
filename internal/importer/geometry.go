@@ -13,6 +13,9 @@ import (
 // precision OSM stores.
 const coordinateScale = 1e7
 
+// metersPerDegree is the length of a degree of latitude, for areas.
+const metersPerDegree = 111_320
+
 type geometry struct {
 	Type        string          `json:"type"`
 	Coordinates json.RawMessage `json:"coordinates"`
@@ -105,6 +108,29 @@ func (s shape) rings() []outline.Ring {
 		}
 	}
 	return rings
+}
+
+// areaSquareMeters returns the area of the outer rings minus the holes,
+// projected at the latitude of the first vertex, which is precise enough
+// for areas of a few kilometers. Points have no area.
+func (s shape) areaSquareMeters() float64 {
+	if s.polygons == nil {
+		return 0
+	}
+	origin := s.polygons[0][0][0]
+	metersPerDegreeLon := metersPerDegree * math.Cos(origin[1]*math.Pi/180)
+	var degrees float64
+	for _, rings := range s.polygons {
+		for i, ring := range rings {
+			a, _, _ := ringCentroid(ring, origin)
+			if i == 0 {
+				degrees += math.Abs(a)
+			} else {
+				degrees -= math.Abs(a)
+			}
+		}
+	}
+	return degrees * metersPerDegreeLon * metersPerDegree
 }
 
 // centroid returns the area-weighted centroid of a multipolygon, treating

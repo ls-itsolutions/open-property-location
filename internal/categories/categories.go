@@ -29,6 +29,12 @@ type Category struct {
 	MaxDistanceMeters int
 	CollapseSameName  bool
 	DistanceToEdge    bool
+	// MinAreaSquareMeters drops unnamed elements below this area, 0 keeps
+	// all.
+	MinAreaSquareMeters int
+	// RequireService drops places without lines and departures when the
+	// data has a timetable.
+	RequireService bool
 	// DepartureModes is empty for categories without departures.
 	DepartureModes         []string
 	DeparturesWithinMeters int
@@ -63,13 +69,15 @@ type Config struct {
 
 type fileFormat struct {
 	Categories []struct {
-		ID                string   `yaml:"id"`
-		Match             []string `yaml:"match"`
-		RequireName       bool     `yaml:"requireName"`
-		MaxDistanceMeters int      `yaml:"maxDistanceMeters"`
-		CollapseSameName  bool     `yaml:"collapseSameName"`
-		DistanceToEdge    bool     `yaml:"distanceToEdge"`
-		Departures        *struct {
+		ID                  string   `yaml:"id"`
+		Match               []string `yaml:"match"`
+		RequireName         bool     `yaml:"requireName"`
+		MaxDistanceMeters   int      `yaml:"maxDistanceMeters"`
+		CollapseSameName    bool     `yaml:"collapseSameName"`
+		DistanceToEdge      bool     `yaml:"distanceToEdge"`
+		MinAreaSquareMeters int      `yaml:"minAreaSquareMeters"`
+		RequireService      bool     `yaml:"requireService"`
+		Departures          *struct {
 			Modes        []string `yaml:"modes"`
 			WithinMeters int      `yaml:"withinMeters"`
 		} `yaml:"departures"`
@@ -108,12 +116,20 @@ func Parse(data []byte) (*Config, error) {
 		if len(c.Match) == 0 {
 			return nil, fmt.Errorf("category %s: no matchers", c.ID)
 		}
+		if c.MinAreaSquareMeters < 0 {
+			return nil, fmt.Errorf("category %s: minAreaSquareMeters must not be negative", c.ID)
+		}
+		if c.RequireService && c.Departures == nil {
+			return nil, fmt.Errorf("category %s: requireService needs departures", c.ID)
+		}
 		cat := &Category{
-			ID:                c.ID,
-			RequireName:       c.RequireName,
-			MaxDistanceMeters: c.MaxDistanceMeters,
-			CollapseSameName:  c.CollapseSameName,
-			DistanceToEdge:    c.DistanceToEdge,
+			ID:                  c.ID,
+			RequireName:         c.RequireName,
+			MaxDistanceMeters:   c.MaxDistanceMeters,
+			CollapseSameName:    c.CollapseSameName,
+			DistanceToEdge:      c.DistanceToEdge,
+			MinAreaSquareMeters: c.MinAreaSquareMeters,
+			RequireService:      c.RequireService,
 		}
 		if d := c.Departures; d != nil {
 			if len(d.Modes) == 0 || d.WithinMeters <= 0 {

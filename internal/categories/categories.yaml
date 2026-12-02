@@ -15,6 +15,11 @@
 #   distanceToEdge     optional; for areas, measure the distance to the
 #                      nearest edge instead of the centroid (0 inside). Only
 #                      worth it for large areas: the geometry is stored.
+#   minAreaSquareMeters optional; drop unnamed elements smaller than this
+#                      (points count as 0). Named ones are always kept
+#   requireService     optional, needs departures; if the data build has a
+#                      timetable, drop places with neither lines nor
+#                      departures. Without a timetable nothing is dropped
 #   departures         optional; attach the departures per hour from GTFS
 #                      timetables, if the data build has them: the
 #                      departures of the given modes (OSM route values) at
@@ -135,6 +140,8 @@ categories:
     requireName: true
     maxDistanceMeters: 10000
     collapseSameName: true
+    # Halts of museum railways or served only for events, e.g. Aurich.
+    requireService: true
     # Platforms of large stations are a few hundred meters from the centre.
     departures:
       modes: [train, light_rail, subway]
@@ -158,10 +165,14 @@ categories:
     requireName: true
     maxDistanceMeters: 10000
 
+  # natural=beach is any sand or gravel by water, mostly small patches at
+  # rivers and ponds: of about 6,100 in Germany, 75 % are below 5,000 m².
+  # Beaches people go to are larger or named ("Hundestrand", "Badestelle").
   - id: beach
     match:
       - natural=beach
     requireName: false
+    minAreaSquareMeters: 10000
     maxDistanceMeters: 15000
     distanceToEdge: true
 

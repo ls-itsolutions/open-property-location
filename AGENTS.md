@@ -255,6 +255,15 @@ Each category has:
   per hour. Set for `bus_tram_stop` (bus, trolleybus, tram; 50 m),
   `train_station` (train, light_rail, subway; 300 m) and `ferry_terminal`
   (ferry; 200 m).
+- `minAreaSquareMeters` (optional): drop unnamed elements smaller than this
+  (points count as 0). Set to 10,000 for `beach`: of about 6,100 beaches in
+  Germany, 75 % are below 5,000 m², mostly sand at rivers and ponds; real
+  beaches are larger or named (checked December 2026 against beaches at the
+  coast, at lakes and inland).
+- `requireService` (optional, needs `departures`): when the build has a
+  timetable, drop places with neither lines nor departures. Set for
+  `train_station` (museum railways, halts served only for events). Without
+  a timetable nothing is dropped, because OSM lines are incomplete.
 
 Categories (file order, which decides when an element matches several):
 

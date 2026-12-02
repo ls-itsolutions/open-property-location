@@ -6,6 +6,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -239,5 +241,92 @@ func TestCentroidDegenerate(t *testing.T) {
 	got := centroid(line)
 	if want := (point{2, 2}); math.Abs(got[0]-want[0]) > 1e-9 || math.Abs(got[1]-want[1]) > 1e-9 {
 		t.Errorf("centroid = %v, want %v", got, want)
+	}
+}
+
+func TestAreaSquareMeters(t *testing.T) {
+	// 0.01° × 0.01° at the equator with a hole of a quarter of it.
+	square := shape{polygons: [][][]point{{
+		{{0, 0}, {0.01, 0}, {0.01, 0.01}, {0, 0.01}, {0, 0}},
+		{{0, 0}, {0, 0.005}, {0.005, 0.005}, {0.005, 0}, {0, 0}},
+	}}}
+	want := 0.75 * 0.01 * metersPerDegree * 0.01 * metersPerDegree
+	if got := square.areaSquareMeters(); math.Abs(got-want) > 1 {
+		t.Errorf("area = %v, want %v", got, want)
+	}
+	if got := (shape{point: point{8, 53}}).areaSquareMeters(); got != 0 {
+		t.Errorf("point area = %v, want 0", got)
+	}
+}
+
+// importOne imports features and returns the osm ids per category.
+func importOne(t *testing.T, departures *gtfs.Departures, features ...string) map[string][]int64 {
+	t.Helper()
+	cfg, err := categories.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "places.db")
+	meta := Meta{Region: "test", DataVersion: "2026-10-26"}
+	if departures != nil {
+		meta.TimetableAttribution = "Test feed"
+	}
+	if _, err := Import(cfg, strings.NewReader(strings.Join(features, "\n")), nil, departures, out, meta); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rows, err := db.Query(`SELECT category, osm_id FROM places ORDER BY osm_id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	ids := map[string][]int64{}
+	for rows.Next() {
+		var category string
+		var id int64
+		if err := rows.Scan(&category, &id); err != nil {
+			t.Fatal(err)
+		}
+		ids[category] = append(ids[category], id)
+	}
+	return ids
+}
+
+func TestImportDropsSmallUnnamedBeaches(t *testing.T) {
+	// About 750 m² and 14,900 m² at 53° N.
+	small := `[[[8.8,53.0],[8.8005,53.0],[8.8005,53.0002],[8.8,53.0002],[8.8,53.0]]]`
+	large := `[[[8.8,53.0],[8.802,53.0],[8.802,53.001],[8.8,53.001],[8.8,53.0]]]`
+	beach := func(id int, coordinates, name string) string {
+		return `{"type":"Feature","geometry":{"type":"Polygon","coordinates":` + coordinates +
+			`},"properties":{"@type":"way","@id":` + strconv.Itoa(id) + `,"natural":"beach"` + name + `}}`
+	}
+	ids := importOne(t, nil,
+		beach(1, small, ""),
+		beach(2, large, ""),
+		beach(3, small, `,"name":"Hundestrand"`),
+		`{"type":"Feature","geometry":{"type":"Point","coordinates":[8.8,53.0]},"properties":{"@type":"node","@id":4,"natural":"beach"}}`,
+	)
+	if got := ids["beach"]; !slices.Equal(got, []int64{2, 3}) {
+		t.Errorf("beaches = %v, want the large and the named one", got)
+	}
+}
+
+func TestImportDropsStationsWithoutService(t *testing.T) {
+	departures, err := gtfs.Read("../gtfs/testdata/feed", time.Date(2026, 10, 26, 0, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := `{"type":"Feature","geometry":{"type":"Point","coordinates":[8.8,53.0]},"properties":{"@type":"node","@id":1,"railway":"station","name":"Bahnhof"}}`
+	museum := `{"type":"Feature","geometry":{"type":"Point","coordinates":[9.5,53.5]},"properties":{"@type":"node","@id":2,"railway":"halt","name":"Museumsbahn"}}`
+
+	if got := importOne(t, departures, served, museum)["train_station"]; !slices.Equal(got, []int64{1}) {
+		t.Errorf("stations with timetable = %v, want only the served one", got)
+	}
+	if got := importOne(t, nil, served, museum)["train_station"]; !slices.Equal(got, []int64{1, 2}) {
+		t.Errorf("stations without timetable = %v, want both", got)
 	}
 }

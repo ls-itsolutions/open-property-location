@@ -334,8 +334,12 @@ Presets:
 Places tagged `access=private` or `access=no` are left out. Most categories
 only include places with a name; post offices, cash machines, beaches,
 swimming spots, parks, playgrounds, parking, charging stations and bike
-rentals are included without one. Stops, stations and ferry terminals with
-the same name (OSM often has one per direction or line) are returned once.
+rentals are included without one. Unnamed beaches smaller than 1 ha are
+left out: in OSM a beach is any sand by water, and most are small patches at
+rivers and ponds, while the beaches people go to are larger or named. Where
+the data has a timetable, train stations with neither lines nor departures
+are left out too, such as museum railways or halts served only for events.
+Stops, stations and ferry terminals with the same name (OSM often has one per direction or line) are returned once.
 A place that matches several categories belongs to the first one in the
 table, so a paediatric practice is a `paediatrician`, not a `doctor`.
 
@@ -349,8 +353,8 @@ All of this is defined in
 which is embedded into the binary and used both for building the data and
 for serving. To change categories, radii or presets, fork the repository,
 edit the file, and rebuild the binary and the data (see below). Changes to
-`match`, `distanceToEdge` and `departures` only take effect after the data
-is rebuilt.
+`match`, `distanceToEdge`, `departures`, `minAreaSquareMeters` and
+`requireService` only take effect after the data is rebuilt.
 
 ## Running it
 

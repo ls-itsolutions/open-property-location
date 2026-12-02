@@ -82,6 +82,11 @@ func toPlace(cfg *categories.Config, lines *transit.Lines, departures *gtfs.Depa
 	if err != nil {
 		return place{}, false, fmt.Errorf("%s/%d: %w", osmType, osmID, err)
 	}
+	// Small unnamed beaches are mostly sand at a river or pond. The ones
+	// people go to are large or have a name.
+	if name == "" && s.areaSquareMeters() < float64(cat.MinAreaSquareMeters) {
+		return place{}, false, nil
+	}
 
 	p := place{
 		osmType:    osmType,
@@ -98,6 +103,12 @@ func toPlace(cfg *categories.Config, lines *transit.Lines, departures *gtfs.Depa
 			n = math.Round(n*departuresPrecision) / departuresPrecision
 			p.departures = &n
 		}
+	}
+	// A timetable covers all regular services, so a station without lines
+	// and departures is served only on special occasions or not at all.
+	// Without one, missing lines prove nothing: OSM often lacks them.
+	if cat.RequireService && departures != nil && p.departures == nil && len(p.lines) == 0 {
+		return place{}, false, nil
 	}
 	if cat.DistanceToEdge && s.polygons != nil {
 		p.minLat, p.maxLat, p.minLon, p.maxLon = s.bounds()
