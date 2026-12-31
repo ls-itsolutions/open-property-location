@@ -1,0 +1,28 @@
+name: Rerun failed jobs
+
+# Started by a failed run of another workflow: a run can only be rerun after
+# it has completed, so it cannot do that itself. The rerun gets new runners
+# and so new IP addresses.
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Id of the run
+        required: true
+
+permissions:
+  actions: write
+
+jobs:
+  rerun:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      RUN_ID: ${{ inputs.run_id }}
+    steps:
+      - run: |
+          gh run watch "$RUN_ID" --interval 15 > /dev/null
+          gh run rerun "$RUN_ID" --failed

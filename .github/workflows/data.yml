@@ -154,13 +154,15 @@ jobs:
           gh release upload "$release" out/places.db LICENSE-DATA --clobber
           gh release edit "$release" --notes "$notes" --latest=false
 
-  # Keeps one open issue while the weekly build fails, and closes it once a
-  # build passes again.
+  # Retries a failed build on new runners, because Geofabrik refuses
+  # connections from some runner IPs. If the last attempt fails too, keeps one
+  # issue open until a build passes again.
   report:
     needs: build
     if: always() && needs.build.result != 'cancelled'
     runs-on: ubuntu-latest
     permissions:
+      actions: write # start rerun.yml
       issues: write
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -168,7 +170,11 @@ jobs:
       RESULT: ${{ needs.build.result }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
+      - name: Retry failed regions
+        if: needs.build.result == 'failure' && github.run_attempt < 3
+        run: gh workflow run rerun.yml -f run_id="$GITHUB_RUN_ID"
       - name: Open or close issue
+        if: needs.build.result == 'success' || github.run_attempt >= 3
         run: |
           open=$(gh issue list --label data-build --state open --json number --jq '.[0].number // empty')
           if [[ $RESULT == success ]]; then
