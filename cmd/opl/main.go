@@ -35,6 +35,7 @@ const (
 	defaultPhoton = "https://photon.komoot.io"
 
 	readHeaderTimeout  = 5 * time.Second
+	readTimeout        = 10 * time.Second
 	writeTimeout       = 30 * time.Second
 	idleTimeout        = 60 * time.Second
 	shutdownTimeout    = 10 * time.Second
@@ -133,6 +134,7 @@ func serve(args []string) error {
 		Addr:              *addr,
 		Handler:           handler,
 		ReadHeaderTimeout: readHeaderTimeout,
+		ReadTimeout:       readTimeout,
 		WriteTimeout:      writeTimeout,
 		IdleTimeout:       idleTimeout,
 	}
@@ -168,9 +170,9 @@ func mcp(args []string) error {
 		return err
 	}
 	defer places.Close()
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	return server.ServeMCP(ctx, places, cats, geocoder, os.Stdin, os.Stdout)
+	// Signals keep their default action: a read from stdin cannot be
+	// interrupted, and there is nothing to clean up.
+	return server.ServeMCP(context.Background(), places, cats, geocoder, os.Stdin, os.Stdout)
 }
 
 // demoURL guesses the browser URL of the demo page. In a container the

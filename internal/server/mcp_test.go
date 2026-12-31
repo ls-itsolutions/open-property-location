@@ -85,11 +85,82 @@ func TestMCPStdio(t *testing.T) {
 	if e := resps[4].Error; e == nil || e.Code != jsonrpcMethodNotFound {
 		t.Errorf("unknown method: %+v", e)
 	}
-	if v := resps[5].Result.ProtocolVersion; v != mcpVersions[0] {
-		t.Errorf("unsupported client version negotiated to %q, want %q", v, mcpVersions[0])
+	if v := resps[5].Result.ProtocolVersion; v != mcpHandshakeVersions[0] {
+		t.Errorf("unsupported client version negotiated to %q, want %q", v, mcpHandshakeVersions[0])
 	}
 	if e := resps[6].Error; e == nil || e.Code != jsonrpcParseError {
 		t.Errorf("invalid JSON: %+v", e)
+	}
+}
+
+func TestMCPNullArguments(t *testing.T) {
+	q, err := toolQuery(map[string]json.RawMessage{
+		"lat": json.RawMessage("null"), "categories": json.RawMessage("null"), "address": json.RawMessage(`"Markt 1"`),
+	})
+	if err != nil || q.Encode() != "address=Markt+1" {
+		t.Errorf("query = %q, %v, want only the address", q.Encode(), err)
+	}
+}
+
+func TestMCPStateless(t *testing.T) {
+	h := newTestHandler(t, nil)
+	const meta = `"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}`
+	tests := []struct {
+		name                        string
+		version, method, nameHeader string
+		body                        string
+		wantStatus, wantCode        int
+		wantInBody                  string
+	}{
+		{"discover", "2026-07-28", "server/discover", "",
+			`{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{` + meta + `}}`,
+			200, 0, `"supportedVersions":["2026-07-28","2025-11-25"`},
+		{"list", "2026-07-28", "tools/list", "",
+			`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{` + meta + `}}`,
+			200, 0, `"cacheScope":"public"`},
+		{"call", "2026-07-28", "tools/call", "list_categories",
+			`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_categories",` + meta + `}}`,
+			200, 0, `"resultType":"complete"`},
+		{"wrong tool in header", "2026-07-28", "tools/call", "get_surroundings",
+			`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_categories",` + meta + `}}`,
+			400, mcpHeaderMismatch, ""},
+		{"no version header", "", "tools/list", "",
+			`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{` + meta + `}}`,
+			400, mcpHeaderMismatch, ""},
+		{"no metadata", "2026-07-28", "tools/list", "",
+			`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`,
+			400, jsonrpcInvalidParams, ""},
+		{"removed method", "2026-07-28", "ping", "",
+			`{"jsonrpc":"2.0","id":1,"method":"ping","params":{` + meta + `}}`,
+			404, jsonrpcMethodNotFound, ""},
+		{"unknown version", "2099-01-01", "tools/list", "",
+			`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`,
+			400, mcpUnsupportedVersion, `"requested":"2099-01-01"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(tt.body))
+			req.Header.Set("Mcp-Method", tt.method)
+			if tt.version != "" {
+				req.Header.Set("MCP-Protocol-Version", tt.version)
+			}
+			if tt.nameHeader != "" {
+				req.Header.Set("Mcp-Name", tt.nameHeader)
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			var resp testRPCResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatal(err)
+			}
+			code := 0
+			if resp.Error != nil {
+				code = resp.Error.Code
+			}
+			if rec.Code != tt.wantStatus || code != tt.wantCode || !strings.Contains(rec.Body.String(), tt.wantInBody) {
+				t.Errorf("got status %d, code %d: %s", rec.Code, code, rec.Body)
+			}
+		})
 	}
 }
 

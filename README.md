@@ -92,7 +92,9 @@ claude mcp add --transport http surroundings http://localhost:8080/mcp
 
 Two tools: `get_surroundings` takes the same parameters as
 [`/v1/surroundings`](#get-v1surroundings) and returns the same JSON,
-`list_categories` lists categories and presets. Both are read-only. Use
+`list_categories` lists categories and presets. Both are read-only. The
+server supports the stateless protocol version 2026-07-28 and the earlier
+ones with a handshake. Use
 another image tag, such as `austria`, for another region.
 
 ## Use it in your app
@@ -472,8 +474,10 @@ it. The data workflow builds every region weekly, checks each (the main
 station of the capital must be a train station with lines within 500 m,
 with departures where the region has a timetable, plus size and
 per-category counts) and only then publishes the image and the
-`data-<region>` release asset. If it fails, it opens an issue and closes it
-once a build passes again.
+`data-<region>` release asset. Failed regions are retried twice on new
+runners, because Geofabrik refuses connections from some runner IPs. If they
+still fail, the workflow opens an issue and closes it once a build passes
+again.
 
 Dependabot updates are merged automatically when all checks pass, except
 major versions. Once a month the release workflow drafts the next release

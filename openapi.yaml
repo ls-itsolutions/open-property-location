@@ -115,6 +115,16 @@ paths:
               schema: { type: object }
         "202":
           description: Notification accepted.
+        "400":
+          description: JSON-RPC error; unsupported protocol version, or headers or metadata do not match it.
+          content:
+            application/json:
+              schema: { type: object }
+        "404":
+          description: JSON-RPC error; unknown method (protocol version 2026-07-28).
+          content:
+            application/json:
+              schema: { type: object }
         "403":
           description: Origin of another host.
           content:

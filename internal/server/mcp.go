@@ -26,9 +26,15 @@ import (
 // HTTP (POST /mcp). It has no sessions and never sends requests itself, so
 // the HTTP transport answers every request with a single JSON response.
 
-// mcpVersions are the supported protocol versions, newest first. The tools
-// subset this server uses is the same in all of them.
-var mcpVersions = []string{"2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"}
+// mcpStateless is the protocol version without the initialize handshake:
+// every request names its version in _meta.
+const mcpStateless = "2026-07-28"
+
+// mcpHandshakeVersions are the versions negotiated with initialize, newest
+// first. The tools subset this server uses is the same in all of them.
+var mcpHandshakeVersions = []string{"2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"}
+
+var mcpVersions = append([]string{mcpStateless}, mcpHandshakeVersions...)
 
 const (
 	maxMCPMessageBytes = 1 << 20
@@ -37,9 +43,17 @@ const (
 	jsonrpcInvalidRequest = -32600
 	jsonrpcMethodNotFound = -32601
 	jsonrpcInvalidParams  = -32602
+
+	mcpHeaderMismatch     = -32020
+	mcpUnsupportedVersion = -32022
+
+	// mcpCacheMillis is how long clients may cache the tool list, which
+	// only changes when the server is updated.
+	mcpCacheMillis = 3600 * 1000
 )
 
-const mcpInstructions = `Looks up what is near a location in Germany, Austria, Switzerland or another region the server was built for: supermarkets, bakeries, schools, doctors, bus stops and train stations with their lines and departures per hour, beaches, parks and more, from OpenStreetMap data. Use it to describe the surroundings of a property, holiday rental or address. Walking minutes are estimates from the straight-line distance. Always show the attribution of a result to the user.`
+// mcpInstructions has the region of the database as its argument.
+const mcpInstructions = `Looks up what is near a location in the region %q, the only one this server has data for: supermarkets, bakeries, schools, doctors, bus stops and train stations with their lines and departures per hour, beaches, parks and more, from OpenStreetMap data. Use it to describe the surroundings of a property, holiday rental or address. Walking minutes are estimates from the straight-line distance. Always show the attribution of a result to the user.`
 
 type rpcMessage struct {
 	JSONRPC string          `json:"jsonrpc"`
@@ -60,6 +74,7 @@ type rpcResponse struct {
 type rpcError struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
+	Data    any    `json:"data,omitempty"`
 }
 
 // ServeMCP runs the MCP server on newline-delimited JSON-RPC messages, as
@@ -74,7 +89,7 @@ func ServeMCP(ctx context.Context, places *Places, cats *categories.Config, geoc
 		if len(line) == 0 {
 			continue
 		}
-		if resp := s.handleMCP(ctx, line); resp != nil {
+		if resp, _ := s.handleMCP(ctx, line, nil); resp != nil {
 			if err := enc.Encode(resp); err != nil {
 				return err
 			}
@@ -92,72 +107,166 @@ func (s *server) mcpHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if v := r.Header.Get("MCP-Protocol-Version"); v != "" && !slices.Contains(mcpVersions, v) {
-		writeError(w, http.StatusBadRequest, "unsupported MCP-Protocol-Version "+v)
-		return
-	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxMCPMessageBytes))
 	if err != nil {
 		writeError(w, http.StatusRequestEntityTooLarge, "message too large")
 		return
 	}
-	resp := s.handleMCP(r.Context(), body)
+	resp, status := s.handleMCP(r.Context(), body, r.Header)
 	if resp == nil {
 		// Notifications and responses get no answer.
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}
-	writeJSON(w, http.StatusOK, resp)
+	writeJSON(w, status, resp)
 }
 
-// handleMCP handles one JSON-RPC message. It returns nil for notifications.
-func (s *server) handleMCP(ctx context.Context, data []byte) *rpcResponse {
+// handleMCP handles one JSON-RPC message and returns the response with its
+// HTTP status, or nil for notifications. header is nil on stdio.
+func (s *server) handleMCP(ctx context.Context, data []byte, header http.Header) (*rpcResponse, int) {
 	var msg rpcMessage
 	if err := json.Unmarshal(data, &msg); err != nil {
-		return &rpcResponse{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcError{jsonrpcParseError, "parse error"}}
+		return &rpcResponse{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcError{Code: jsonrpcParseError, Message: "parse error"}}, http.StatusOK
 	}
 	// Notifications, and responses to requests this server never sends.
 	if msg.ID == nil || (msg.Method == "" && (msg.Result != nil || msg.Error != nil)) {
-		return nil
+		return nil, 0
 	}
 	resp := &rpcResponse{JSONRPC: "2.0", ID: msg.ID}
 	if msg.JSONRPC != "2.0" || msg.Method == "" {
-		resp.Error = &rpcError{jsonrpcInvalidRequest, "invalid request"}
-		return resp
+		resp.Error = &rpcError{Code: jsonrpcInvalidRequest, Message: "invalid request"}
+		return resp, http.StatusOK
 	}
-	var err *rpcError
-	switch msg.Method {
-	case "initialize":
-		resp.Result, err = mcpInitialize(msg.Params)
-	case "ping":
-		resp.Result = struct{}{}
-	case "tools/list":
-		resp.Result = map[string]any{"tools": s.mcpTools()}
-	case "tools/call":
-		resp.Result, err = s.mcpCall(ctx, msg.Params)
-	default:
-		err = &rpcError{jsonrpcMethodNotFound, "method not found: " + msg.Method}
+	stateless, err := checkMCPVersion(msg, header)
+	if err != nil {
+		resp.Error = err
+		return resp, http.StatusBadRequest
 	}
-	resp.Error = err
-	return resp
+	var result map[string]any
+	if stateless {
+		result, err = s.callStateless(ctx, msg)
+	} else {
+		result, err = s.callHandshake(ctx, msg)
+	}
+	if err != nil {
+		resp.Error = err
+		if stateless && err.Code == jsonrpcMethodNotFound {
+			return resp, http.StatusNotFound
+		}
+		return resp, http.StatusOK
+	}
+	resp.Result = result
+	return resp, http.StatusOK
 }
 
-func mcpInitialize(params json.RawMessage) (any, *rpcError) {
+// checkMCPVersion reports whether a request uses the stateless protocol,
+// and validates its metadata and the HTTP headers that repeat it.
+func checkMCPVersion(msg rpcMessage, header http.Header) (bool, *rpcError) {
+	var p struct {
+		Name string `json:"name"`
+		Meta struct {
+			Version      string          `json:"io.modelcontextprotocol/protocolVersion"`
+			Capabilities json.RawMessage `json:"io.modelcontextprotocol/clientCapabilities"`
+		} `json:"_meta"`
+	}
+	// Malformed params are reported by the method that reads them.
+	_ = json.Unmarshal(msg.Params, &p)
+
+	headerVersion := header.Get("MCP-Protocol-Version")
+	for _, v := range []string{p.Meta.Version, headerVersion} {
+		if v != "" && !slices.Contains(mcpVersions, v) {
+			return false, &rpcError{
+				Code:    mcpUnsupportedVersion,
+				Message: "unsupported protocol version",
+				Data:    map[string]any{"supported": mcpVersions, "requested": v},
+			}
+		}
+	}
+	if p.Meta.Version != mcpStateless && headerVersion != mcpStateless {
+		return false, nil
+	}
+	if p.Meta.Version == "" || p.Meta.Capabilities == nil {
+		return true, &rpcError{Code: jsonrpcInvalidParams, Message: "_meta must have the protocol version and the client capabilities"}
+	}
+	if header != nil && (headerVersion != p.Meta.Version || header.Get("Mcp-Method") != msg.Method ||
+		msg.Method == "tools/call" && header.Get("Mcp-Name") != p.Name) {
+		return true, &rpcError{Code: mcpHeaderMismatch, Message: "MCP-Protocol-Version, Mcp-Method and Mcp-Name headers must match the message"}
+	}
+	return true, nil
+}
+
+// callStateless handles a request of the stateless protocol.
+func (s *server) callStateless(ctx context.Context, msg rpcMessage) (map[string]any, *rpcError) {
+	var result map[string]any
+	var err *rpcError
+	switch msg.Method {
+	case "server/discover":
+		result = map[string]any{
+			"supportedVersions": mcpVersions,
+			"capabilities":      mcpCapabilities(),
+			"instructions":      s.mcpInstructions(),
+			"ttlMs":             mcpCacheMillis,
+			"cacheScope":        "public",
+		}
+	case "tools/list":
+		result = map[string]any{"tools": s.mcpTools(), "ttlMs": mcpCacheMillis, "cacheScope": "public"}
+	case "tools/call":
+		result, err = s.mcpCall(ctx, msg.Params)
+	default:
+		err = methodNotFound(msg.Method)
+	}
+	if err != nil {
+		return nil, err
+	}
+	result["resultType"] = "complete"
+	result["_meta"] = map[string]any{"io.modelcontextprotocol/serverInfo": mcpServerInfo()}
+	return result, nil
+}
+
+// callHandshake handles a request of the versions with an initialize
+// handshake.
+func (s *server) callHandshake(ctx context.Context, msg rpcMessage) (map[string]any, *rpcError) {
+	switch msg.Method {
+	case "initialize":
+		return s.mcpInitialize(msg.Params)
+	case "ping":
+		return map[string]any{}, nil
+	case "tools/list":
+		return map[string]any{"tools": s.mcpTools()}, nil
+	case "tools/call":
+		return s.mcpCall(ctx, msg.Params)
+	}
+	return nil, methodNotFound(msg.Method)
+}
+
+func methodNotFound(method string) *rpcError {
+	return &rpcError{Code: jsonrpcMethodNotFound, Message: "method not found: " + method}
+}
+
+func mcpCapabilities() map[string]any { return map[string]any{"tools": map[string]any{}} }
+
+func mcpServerInfo() map[string]string {
+	return map[string]string{"name": "open-property-location", "version": buildVersion()}
+}
+
+func (s *server) mcpInstructions() string { return fmt.Sprintf(mcpInstructions, s.places.Region()) }
+
+func (s *server) mcpInitialize(params json.RawMessage) (map[string]any, *rpcError) {
 	var p struct {
 		ProtocolVersion string `json:"protocolVersion"`
 	}
 	if err := json.Unmarshal(params, &p); err != nil {
-		return nil, &rpcError{jsonrpcInvalidParams, "invalid initialize params"}
+		return nil, &rpcError{Code: jsonrpcInvalidParams, Message: "invalid initialize params"}
 	}
 	version := p.ProtocolVersion
-	if !slices.Contains(mcpVersions, version) {
-		version = mcpVersions[0]
+	if !slices.Contains(mcpHandshakeVersions, version) {
+		version = mcpHandshakeVersions[0]
 	}
 	return map[string]any{
 		"protocolVersion": version,
-		"capabilities":    map[string]any{"tools": map[string]any{}},
-		"serverInfo":      map[string]string{"name": "open-property-location", "version": buildVersion()},
-		"instructions":    mcpInstructions,
+		"capabilities":    mcpCapabilities(),
+		"serverInfo":      mcpServerInfo(),
+		"instructions":    s.mcpInstructions(),
 	}, nil
 }
 
@@ -183,7 +292,8 @@ func (s *server) mcpTools() []map[string]any {
 				"estimated walking minutes, address, opening hours, website, the public transport lines of stops and " +
 				"their departures per hour on a weekday. Give either lat and lon, or an address, and either a preset or " +
 				"categories. Preset stay fits holiday rentals (restaurants, beach, sights, transport), preset living fits " +
-				"homes (schools, doctors, supermarkets, transport).",
+				"homes (schools, doctors, supermarkets, transport). There is only data for the region " + s.places.Region() +
+				"; for locations elsewhere all categories are empty.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -210,13 +320,13 @@ func (s *server) mcpTools() []map[string]any {
 	}
 }
 
-func (s *server) mcpCall(ctx context.Context, params json.RawMessage) (any, *rpcError) {
+func (s *server) mcpCall(ctx context.Context, params json.RawMessage) (map[string]any, *rpcError) {
 	var p struct {
 		Name      string                     `json:"name"`
 		Arguments map[string]json.RawMessage `json:"arguments"`
 	}
 	if err := json.Unmarshal(params, &p); err != nil {
-		return nil, &rpcError{jsonrpcInvalidParams, "invalid tools/call params"}
+		return nil, &rpcError{Code: jsonrpcInvalidParams, Message: "invalid tools/call params"}
 	}
 	switch p.Name {
 	case "list_categories":
@@ -237,7 +347,7 @@ func (s *server) mcpCall(ctx context.Context, params json.RawMessage) (any, *rpc
 		}
 		return toolResult(resp), nil
 	}
-	return nil, &rpcError{jsonrpcInvalidParams, "unknown tool: " + p.Name}
+	return nil, &rpcError{Code: jsonrpcInvalidParams, Message: "unknown tool: " + p.Name}
 }
 
 // toolQuery converts tool arguments to API query parameters, so that the
@@ -245,6 +355,10 @@ func (s *server) mcpCall(ctx context.Context, params json.RawMessage) (any, *rpc
 func toolQuery(args map[string]json.RawMessage) (url.Values, error) {
 	q := url.Values{}
 	for key, raw := range args {
+		// Models often send null for optional arguments they do not use.
+		if string(raw) == "null" {
+			continue
+		}
 		switch key {
 		case "lat", "lon", "limit":
 			var n float64

@@ -405,8 +405,15 @@ Returns all categories (id, maxDistanceMeters) and presets.
   same JSON as text content and `structuredContent`) and
   `list_categories`. Invalid arguments are tool errors (`isError`), so the
   model sees the message.
-- Protocol versions 2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05; the
-  server answers with the client's version if supported, else the newest.
+- Protocol versions with an `initialize` handshake: 2025-11-25, 2025-06-18,
+  2025-03-26 and 2024-11-05; the server answers with the client's version if
+  supported, else the newest.
+- Protocol version 2026-07-28 is stateless: every request has its version
+  and client capabilities in `_meta`, repeated in HTTP headers that must
+  match. `server/discover` replaces `initialize`, `ping` is gone.
+- `null` arguments count as missing.
+- The instructions and the tool description name the region of the data, so
+  that empty categories elsewhere are not taken for "nothing nearby".
 - stdio: `opl mcp`, newline-delimited messages, logs on stderr.
 - HTTP: `POST /mcp` returns one JSON response per request and `202` for
   notifications; `GET /mcp` is `405`. Requests with an `Origin` header
@@ -506,6 +513,10 @@ with the GTFS feed and its credit where the region has one:
 5. Upload `places.db` to a rolling GitHub release `data-<region>`
    (replace the asset).
 
+Geofabrik refuses connections from some runner IPs, and retrying on the same
+runner does not help. `rerun.yml` reruns the failed jobs of the data workflow
+and of tagged CI runs on new runners, up to three attempts in total.
+
 Public repos get free Actions minutes. The Germany build fits the
 standard runner (disk and RAM). If it does not, stop and report rather
 than switching to paid runners.
@@ -530,6 +541,7 @@ Dockerfile
 openapi.yaml               # API reference; TestOpenAPI keeps it in sync
 .github/workflows/ci.yml   # also merges Dependabot patch/minor updates
 .github/workflows/data.yml # opens an issue while the weekly build fails
+.github/workflows/rerun.yml # reruns failed jobs, started by the two above
 .github/workflows/release.yml # monthly draft release + reminder issue
 .github/dependabot.yml
 LICENSE                    # MIT (code)
@@ -648,3 +660,7 @@ and report instead of silently working around it.
    2 min, Croatia 10 MB / 1 min, Italy 129 MB / 9 min, Spain 91 MB / 9 min.
    All smoke-test stations have lines. Paediatricians are rarely tagged
    outside Germany, Austria and Switzerland (Netherlands 5, Croatia 9).
+6. **Refused downloads** (December 2026): all 4 failed runs of the data
+   workflow since November, and the CI run of v1.3.0, failed because
+   Geofabrik refused the connection of single runners, while others in the
+   same run could download.

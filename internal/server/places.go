@@ -28,6 +28,7 @@ type Places struct {
 	db           *sql.DB
 	dataVersion  string
 	attribution  string
+	region       string
 	categoryKeys map[string]int
 }
 
@@ -69,6 +70,9 @@ func (p *Places) readMeta() error {
 	if err != nil {
 		return fmt.Errorf("built by an older version of opl, rebuild it: %w", err)
 	}
+	if err := p.db.QueryRow(`SELECT value FROM meta WHERE key = 'region'`).Scan(&p.region); err != nil {
+		return err
+	}
 	rows, err := p.db.Query(`SELECT key, id FROM categories`)
 	if err != nil {
 		return err
@@ -89,6 +93,9 @@ func (p *Places) readMeta() error {
 func (p *Places) Close() error { return p.db.Close() }
 
 func (p *Places) DataVersion() string { return p.dataVersion }
+
+// Region is the name of the region the data covers, such as "germany".
+func (p *Places) Region() string { return p.region }
 
 // Attribution credits the data sources; clients must display it.
 func (p *Places) Attribution() string { return p.attribution }
