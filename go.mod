@@ -6,7 +6,7 @@ toolchain go1.27.5
 
 require (
 	go.yaml.in/yaml/v3 v3.0.6
-	modernc.org/sqlite v1.63.0
+	modernc.org/sqlite v1.64.0
 )
 
 require (
